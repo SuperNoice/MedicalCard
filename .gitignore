@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Шаблоны документов не хранятся в git (остаётся только readme)
+MedicalCard/templates/*
+!MedicalCard/templates/readme.txt

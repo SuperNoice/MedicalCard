@@ -1,11 +1,10 @@
 ﻿using MedicalCard.Commands;
 using MedicalCard.Models;
-using Spire.Doc;
+using MedicalCard.Services;
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Drawing.Printing;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -18,12 +17,10 @@ namespace MedicalCard.ViewModels
 {
     public class PrintViewModel : INotifyPropertyChanged
     {
-        private Document _document;
-        private PrintDialog _printDialog;
-        private PrintDocument _printDocument;
+        private readonly Card _selectedCard;
+        private readonly string _workingDir;
+        private readonly System.Windows.Forms.PrintDialog _printDialog;
         private string[] _templates;
-        private Card _selectedCard;
-        private string _workingDir;
 
         public bool IsPrinting
         {
@@ -39,14 +36,22 @@ namespace MedicalCard.ViewModels
             ButtonVisability = Visibility.Visible;
             _progressBarValue = 0;
             _selectedCard = card;
-            _document = new Document();
-            _printDialog = new PrintDialog();
-            _printDialog.AllowPrintToFile = true;
-            _printDialog.AllowCurrentPage = true;
-            _printDialog.AllowSomePages = true;
-            _printDialog.UseEXDialog = true;
-            _document.PrintDialog = _printDialog;
-            _printDocument = _document.PrintDocument;
+
+            var printerSettings = new PrinterSettings
+            {
+                MinimumPage = 1,
+                MaximumPage = 9999,
+                FromPage = 1,
+                ToPage = 9999
+            };
+            _printDialog = new System.Windows.Forms.PrintDialog
+            {
+                AllowPrintToFile = true,
+                AllowCurrentPage = false,
+                AllowSomePages = true,
+                UseEXDialog = true,
+                PrinterSettings = printerSettings
+            };
 
             _templateNames = new ObservableCollection<DocTemplate>();
 
@@ -130,6 +135,9 @@ namespace MedicalCard.ViewModels
                             return;
                         }
 
+                        var printService = new DocPrintService(_selectedCard);
+                        var printerSettings = _printDialog.PrinterSettings;
+
                         var progressBarStep = 100 / (double)documentsCount;
                         IsPrinting = true;
                         _progressBarValue = 0;
@@ -146,38 +154,22 @@ namespace MedicalCard.ViewModels
 
                                 if (template.IsActive)
                                 {
-                                    
                                     var docs = Directory.GetFiles($@"{_workingDir}\templates", $"{Path.GetFileNameWithoutExtension(template.FilePath)}*");
 
                                     var sorted = (from name in docs
                                                   orderby name
                                                   select name).ToArray();
 
-                                    foreach (var doc in sorted)
+                                    try
                                     {
-                                        try
-                                        {
-                                            _document = new Document();
-                                            _document.PrintDialog = _printDialog;
-                                            _printDocument = _document.PrintDocument;
-                                            _document.LoadFromFile(doc, FileFormat.Docx);
-                                            ReplaceInDoc();
-                                            // TODO: Здесь падает NullReferenceException
-                                            _printDocument.Print();
-                                            _document.Close();
-                                            ProgressBarValue += progressBarStep;
-                                        }
-                                        catch (NullReferenceException)
-                                        {
-                                            System.Windows.MessageBox.Show($"Не удалось прочитать файл: {template.FileName}\n\nУдалите все закладки! (Word -> Вставка -> Ссылки -> Закладка)", "Ошибка чтения файла!");
-                                        }
-                                        catch (Exception e)
-                                        {
-                                            System.Windows.MessageBox.Show($"Не удалось прочитать файл: {template.FileName}\n\n{e.Message}", "Ошибка чтения файла!");
-                                            Log.Write(e.ToString());
-                                        }
+                                        printService.Print(sorted, printerSettings);
+                                        ProgressBarValue += progressBarStep;
                                     }
-
+                                    catch (Exception e)
+                                    {
+                                        System.Windows.MessageBox.Show($"Не удалось напечатать файл: {template.FileName}\n\n{e.Message}", "Ошибка печати!");
+                                        Log.Write(e.ToString());
+                                    }
                                 }
                             }
                             IsPrinting = false;
@@ -203,34 +195,6 @@ namespace MedicalCard.ViewModels
                     }));
             }
         }
-
-        private void ReplaceInDoc()
-        {
-            DateTime birthDay;
-            DateTime.TryParseExact(_selectedCard.BirthDay, new string[] { "dd.MM.yyyy", "d.M.yyyy" }, DateTimeFormatInfo.InvariantInfo, DateTimeStyles.None, out birthDay);
-            DateTime regDate;
-            DateTime.TryParseExact(_selectedCard.DateReg, new string[] { "dd.MM.yyyy", "d.M.yyyy" }, DateTimeFormatInfo.InvariantInfo, DateTimeStyles.None, out regDate);
-
-            _document.Replace(new Regex(@"{fio}"), _selectedCard.Fio);
-            _document.Replace(new Regex(@"{shortfio}"), _selectedCard.GetShortFIO());
-            _document.Replace(new Regex(@"{sex}"), _selectedCard.Sex.ToString());
-            _document.Replace(new Regex(@"{birthDay}"), _selectedCard.BirthDay);
-            _document.Replace(new Regex(@"{address}"), _selectedCard.Address);
-            _document.Replace(new Regex(@"{phone}"), _selectedCard.Phone);
-            _document.Replace(new Regex(@"{countryType}"), _selectedCard.CountryType.ToString());
-            _document.Replace(new Regex(@"{passport}"), _selectedCard.Passport);
-            _document.Replace(new Regex(@"{nowd}"), DateTime.Now.Day.ToString());
-            _document.Replace(new Regex(@"{nowM}"), DateTime.Now.Month.ToString());
-            _document.Replace(new Regex(@"{nowMMMM}"), DateTime.Now.ToString("MMMM"));
-            _document.Replace(new Regex(@"{nowyear}"), DateTime.Now.ToString("yyyy"));
-            _document.Replace(new Regex(@"{Bd}"), birthDay.Day.ToString());
-            _document.Replace(new Regex(@"{BM}"), birthDay.Month.ToString());
-            _document.Replace(new Regex(@"{BMMMM}"), birthDay.ToString("MMMM"));
-            _document.Replace(new Regex(@"{Byear}"), birthDay.ToString("yyyy"));
-
-        }
-
-
 
         public event PropertyChangedEventHandler PropertyChanged;
 
