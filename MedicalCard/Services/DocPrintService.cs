@@ -21,6 +21,8 @@ namespace MedicalCard.Services
     /// </summary>
     public class DocPrintService
     {
+        private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
         private readonly Card _selectedCard;
 
         public DocPrintService(Card selectedCard)
@@ -42,7 +44,7 @@ namespace MedicalCard.Services
             var pdfPath = Path.Combine(Path.GetTempPath(), $"MedicalCard_{Guid.NewGuid():N}.pdf");
             try
             {
-                ConvertToPdf(docPaths, pdfPath);
+                ConvertToPdfFile(docPaths, pdfPath);
                 PrintPdf(pdfPath, printerSettings);
             }
             finally
@@ -51,7 +53,10 @@ namespace MedicalCard.Services
             }
         }
 
-        private void ConvertToPdf(IReadOnlyCollection<string> docPaths, string pdfPath)
+        /// <summary>
+        /// Преобразует документы (с заменой маркеров) в один PDF-файл по пути pdfPath.
+        /// </summary>
+        public void ConvertToPdfFile(IReadOnlyCollection<string> docPaths, string pdfPath)
         {
             var pdfParts = new List<byte[]>();
             foreach (var path in docPaths)
@@ -59,6 +64,7 @@ namespace MedicalCard.Services
                 var workingCopy = EnsureWorkingCopy(path);
                 try
                 {
+                    NormalizeForRendering(workingCopy);
                     ReplaceMarkers(workingCopy);
 
                     var renderer = new DocxRenderer();
@@ -110,6 +116,137 @@ namespace MedicalCard.Services
                 document.Close();
             }
             return tempDocx;
+        }
+
+        /// <summary>
+        /// Нормализация рабочей копии документа под движок рендеринга:
+        /// 1) у строк таблиц без явного правила высоты движок считает высоту фиксированной:
+        ///    если содержимое не помещается, печать падает ("conflicting size constraints")
+        ///    или зацикливается при вертикальном объединении ячеек - задаём hRule="atLeast", как печатает Word;
+        /// 2) таблицы шире полосы набора ужимаются пропорционально до ширины страницы;
+        /// 3) из неиспользуемых стилей удаляются границы абзацев (pBdr) - их разрешение
+        ///    ломает конвертер (элемент вставляется в дерево дважды).
+        /// </summary>
+        private static void NormalizeForRendering(string docxPath)
+        {
+            using (var document = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(docxPath, true))
+            {
+                var main = document.MainDocumentPart;
+                if (main == null)
+                {
+                    return;
+                }
+
+                NormalizeRowHeights(main);
+                foreach (var header in main.HeaderParts)
+                {
+                    NormalizeRowHeights(header);
+                }
+                foreach (var footer in main.FooterParts)
+                {
+                    NormalizeRowHeights(footer);
+                }
+
+                var contentWidth = GetMinContentWidth(main.Document);
+                ShrinkOversizedTables(main.Document, contentWidth);
+                StripStyleParagraphBorders(main.StyleDefinitionsPart);
+            }
+        }
+
+        private static void NormalizeRowHeights(DocumentFormat.OpenXml.Packaging.OpenXmlPart part)
+        {
+            var root = part?.RootElement;
+            if (root == null)
+            {
+                return;
+            }
+
+            foreach (var rowHeight in root.Descendants<DocumentFormat.OpenXml.Wordprocessing.TableRowHeight>())
+            {
+                if (rowHeight.HeightType == null)
+                {
+                    rowHeight.HeightType = DocumentFormat.OpenXml.Wordprocessing.HeightRuleValues.AtLeast;
+                }
+            }
+
+            // Прямые границы абзацев, у которых все границы выключены (val="none"):
+            // конвертер спотыкается на них, а визуально они ни на что не влияют
+            foreach (var paragraphBorders in root.Descendants<DocumentFormat.OpenXml.Wordprocessing.ParagraphBorders>())
+            {
+                var children = paragraphBorders.ChildElements;
+                if (children.Count > 0 && children.All(b => b.OuterXml.Contains("w:val=\"none\"")))
+                {
+                    paragraphBorders.Remove();
+                }
+            }
+        }
+
+        /// <summary>Минимальная ширина полосы набора по всем секциям документа, в twips.</summary>
+        private static int GetMinContentWidth(DocumentFormat.OpenXml.Wordprocessing.Document document)
+        {
+            int min = int.MaxValue;
+            foreach (var section in document.Descendants<DocumentFormat.OpenXml.Wordprocessing.SectionProperties>())
+            {
+                var pageSize = section.GetFirstChild<DocumentFormat.OpenXml.Wordprocessing.PageSize>();
+                var margin = section.GetFirstChild<DocumentFormat.OpenXml.Wordprocessing.PageMargin>();
+                if (pageSize?.Width?.Value != null && margin != null)
+                {
+                    int width = (int)(pageSize.Width.Value - (margin.Left?.Value ?? 0) - (margin.Right?.Value ?? 0));
+                    if (width > 0 && width < min)
+                    {
+                        min = width;
+                    }
+                }
+            }
+            return min == int.MaxValue ? 9962 : min; // 9962 - ширина А4 с полями по умолчанию
+        }
+
+        private static void ShrinkOversizedTables(DocumentFormat.OpenXml.Wordprocessing.Document document, int contentWidth)
+        {
+            foreach (var table in document.Descendants<DocumentFormat.OpenXml.Wordprocessing.Table>())
+            {
+                var tableWidth = table.Elements<DocumentFormat.OpenXml.Wordprocessing.TableWidth>().FirstOrDefault();
+                if (tableWidth?.Width?.Value == null || !int.TryParse(tableWidth.Width.Value, out var tableWidthValue) || tableWidthValue <= contentWidth)
+                {
+                    continue;
+                }
+
+                double scale = (double)contentWidth / tableWidthValue;
+                tableWidth.Width.Value = ((int)Math.Round(tableWidthValue * scale)).ToString();
+                foreach (var column in table.Descendants<DocumentFormat.OpenXml.Wordprocessing.GridColumn>())
+                {
+                    if (column.Width?.Value != null && int.TryParse(column.Width.Value, out var columnValue))
+                    {
+                        column.Width.Value = ((int)Math.Round(columnValue * scale)).ToString();
+                    }
+                }
+                foreach (var cellWidth in table.Descendants<DocumentFormat.OpenXml.Wordprocessing.TableCellWidth>())
+                {
+                    if (cellWidth.Width?.Value != null && int.TryParse(cellWidth.Width.Value, out var cellValue))
+                    {
+                        cellWidth.Width.Value = ((int)Math.Round(cellValue * scale)).ToString();
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Удаляет границы абзацев (pBdr) из стилей: конвертер спотыкается на них
+        /// (элемент вставляется в дерево дважды). По скану всех шаблонов клиники
+        /// ни один используемый стиль не задаёт границы абзацев, поэтому удаление безопасно.
+        /// </summary>
+        private static void StripStyleParagraphBorders(DocumentFormat.OpenXml.Packaging.StyleDefinitionsPart stylesPart)
+        {
+            var stylesRoot = stylesPart?.Styles;
+            if (stylesRoot == null)
+            {
+                return;
+            }
+
+            foreach (var borders in stylesRoot.Descendants<DocumentFormat.OpenXml.Wordprocessing.ParagraphBorders>())
+            {
+                borders.Remove();
+            }
         }
 
         /// <summary>

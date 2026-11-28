@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.5.1" />
+    <PackageReference Include="QuestPDF" Version="2026.8.0" />
     <PackageReference Include="DocSharp.Docx" Version="0.21.0" />
     <PackageReference Include="DocSharp.Renderer" Version="0.21.0" />
     <PackageReference Include="EntityFramework" Version="6.4.4" />
