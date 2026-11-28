@@ -61,7 +61,10 @@ namespace MedicalCard.ViewModels
             {
                 if (!Regex.IsMatch(filePath, @"\[\d\]") || Regex.IsMatch(filePath, @"\[1\]"))
                 {
-                    _templateNames.Add(new DocTemplate(filePath));
+                    // Части [2], [3]... в списке не показываются. Часть [1] разбитого документа
+                    // отображается с чистым именем - без суффикса "[1]"
+                    var displayName = Regex.Replace(Path.GetFileName(filePath), @"\s*\[1\](?=\.)", "");
+                    _templateNames.Add(new DocTemplate(filePath, displayName: displayName));
                 }
             }
 

@@ -6,9 +6,13 @@ namespace MedicalCard.Models
 {
     public class DocTemplate : INotifyPropertyChanged
     {
-        public DocTemplate(string filePath, bool isActive = false)
+        /// <param name="displayName">Имя, показываемое в списке; если не задано - имя файла.</param>
+        public DocTemplate(string filePath, bool isActive = false, string displayName = null)
         {
             FilePath = filePath;
+            _fileName = string.IsNullOrWhiteSpace(displayName)
+                ? Path.GetFileName(filePath)
+                : displayName;
             _isActive = isActive;
         }
 
