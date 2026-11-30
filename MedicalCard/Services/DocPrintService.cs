@@ -148,8 +148,63 @@ namespace MedicalCard.Services
                 }
 
                 var contentWidth = GetMinContentWidth(main.Document);
+                UnwrapOversizedTables(main.Document, contentWidth);
                 ShrinkOversizedTables(main.Document, contentWidth);
                 StripStyleParagraphBorders(main.StyleDefinitionsPart);
+            }
+        }
+
+        /// <summary>
+        /// Таблицы шире полосы набора более чем в два раза разворачиваются в своё содержимое:
+        /// это таблицы-обёртки из конвертеров, их единственная строка часто содержит
+        /// полностраничное содержимое (например, скан-форму с привязанными текстбоксами).
+        /// Строку выше страницы движок напечатать не может, а абзацы - могут.
+        /// </summary>
+        private static void UnwrapOversizedTables(DocumentFormat.OpenXml.Wordprocessing.Document document, int contentWidth)
+        {
+            foreach (var table in document.Descendants<DocumentFormat.OpenXml.Wordprocessing.Table>().ToList())
+            {
+                var tableWidth = table.Descendants<DocumentFormat.OpenXml.Wordprocessing.TableWidth>().FirstOrDefault();
+                if (tableWidth?.Width?.Value == null ||
+                    !int.TryParse(tableWidth.Width.Value, out var tableWidthValue) ||
+                    tableWidthValue <= contentWidth * 2)
+                {
+                    continue;
+                }
+
+                var inner = new List<DocumentFormat.OpenXml.OpenXmlElement>();
+                foreach (var cell in table.Descendants<DocumentFormat.OpenXml.Wordprocessing.TableCell>())
+                {
+                    foreach (var child in cell.ChildElements)
+                    {
+                        if (child.LocalName != "tcPr")
+                        {
+                            child.Remove(); // отвязываем от ячейки, иначе вставка бросит исключение
+                            inner.Add(child);
+                        }
+                    }
+                }
+
+                var parent = table.Parent;
+                if (parent == null)
+                {
+                    continue;
+                }
+
+                var previous = table.PreviousSibling();
+                parent.RemoveChild(table);
+                foreach (var element in inner)
+                {
+                    if (previous == null)
+                    {
+                        parent.InsertAt(element, 0);
+                    }
+                    else
+                    {
+                        previous.InsertAfterSelf(element);
+                    }
+                    previous = element;
+                }
             }
         }
 
@@ -205,7 +260,7 @@ namespace MedicalCard.Services
         {
             foreach (var table in document.Descendants<DocumentFormat.OpenXml.Wordprocessing.Table>())
             {
-                var tableWidth = table.Elements<DocumentFormat.OpenXml.Wordprocessing.TableWidth>().FirstOrDefault();
+                var tableWidth = table.Descendants<DocumentFormat.OpenXml.Wordprocessing.TableWidth>().FirstOrDefault();
                 if (tableWidth?.Width?.Value == null || !int.TryParse(tableWidth.Width.Value, out var tableWidthValue) || tableWidthValue <= contentWidth)
                 {
                     continue;
